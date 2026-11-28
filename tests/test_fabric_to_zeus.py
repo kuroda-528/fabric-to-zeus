@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zipfile
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SPEC = importlib.util.spec_from_file_location("fabric_to_zeus", os.path.join(ROOT, "tools", "fabric-to-zeus.py"))
 converter = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(converter)
