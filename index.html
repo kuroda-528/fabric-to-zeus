@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fabric to Zeus - JAR Converter</title>
+<meta name="description" content="Fabric MODのJARをZeus Luaパッケージの下書きに変換します。">
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#141d32;--line:#293753;--muted:#9eacc5;--text:#eef3ff;--accent:#8b9cff;--good:#66d9a3;--bad:#ff8585}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#293a69 0,transparent 55%),var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{width:min(900px,calc(100% - 32px));margin:56px auto}.brand{color:#aebaff;font-weight:700;letter-spacing:.12em;font-size:13px}
+h1{font-size:clamp(30px,6vw,48px);line-height:1.15;margin:12px 0}h1 span{color:var(--accent)}.lead{color:var(--muted);margin:14px 0 28px}
+.panel{background:linear-gradient(145deg,#18243c,#111a2d);border:1px solid var(--line);border-radius:20px;padding:24px;box-shadow:0 20px 60px #0005}
+.drop{border:2px dashed #52658e;border-radius:16px;padding:42px 20px;text-align:center;background:#0c1426;transition:.15s}
+.drop.over{border-color:var(--accent);background:#182448}.drop strong{display:block;font-size:19px;margin:8px 0}.drop p{color:var(--muted);margin:5px 0 18px}
+button,.filebutton{border:0;border-radius:10px;padding:12px 20px;font:inherit;font-weight:700;cursor:pointer;background:var(--accent);color:#10162a}
+button:disabled{opacity:.45;cursor:not-allowed}.filebutton{display:inline-block}.hint{font-size:13px;color:var(--muted);margin-top:14px}
+#fileInput{display:none}.files{margin-top:18px;display:grid;gap:8px}.file{display:flex;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#111a2d;font-size:14px}.file small{color:var(--muted)}
+.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:18px}.status{color:var(--muted);font-size:14px}#results{margin-top:18px;display:grid;gap:10px}.result{border:1px solid var(--line);border-radius:12px;padding:14px;background:#10192b}.result.ok{border-color:#326d5a}.result.err{border-color:#794747}.result strong{display:block}.result p{margin:5px 0 0;color:var(--muted);font-size:14px}
+.notice{margin-top:22px;padding:16px;border-left:3px solid #d5a64d;background:#211d18;border-radius:8px;color:#e8d8b9;font-size:14px}
+footer{color:var(--muted);font-size:13px;text-align:center;margin:24px 0}a{color:#b8c3ff}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+</head>
+<body><main>
+<div class="brand">FABRIC → ZEUS LUA</div>
+<h1>JARをアップロードして<br><span>Zeus形式へ変換</span></h1>
+<p class="lead">Fabric MODのJARを選ぶだけ。ブラウザ内で解析し、Zeus用LuaパッケージのZIPを作成します。</p>
+<section class="panel">
+<div id="drop" class="drop">
+<div style="font-size:36px">📦</div>
+<strong>JARファイルをここにドロップ</strong>
+<p>またはファイルを選択してください（複数選択OK）</p>
+<label class="filebutton" for="fileInput">JARを選択</label>
+<input id="fileInput" type="file" accept=".jar,application/java-archive" multiple>
+<div class="hint">最大ファイルサイズ：1ファイル100MB</div>
+</div>
+<div id="files" class="files"></div>
+<div class="actions">
+<button id="convert" disabled>自動変換する</button>
+<span id="status" class="status">JARファイルを選択してください</span>
+</div>
+<div id="results"></div>
+</section>
+<div class="notice"><b>重要：</b>このツールはJavaコードをLuaへ完全変換するコンパイラではありません。MOD情報・対応するassets・ライセンスファイルを取り出し、Luaのひな形と変換レポートを作成します。ゲーム内の機能、Mixin、JavaエントリポイントなどはLuaで作り直す必要があります。</div>
+<footer>変換はこのブラウザ内で実行されます。アップロードしたJARをサーバーへ送信しません。<br><a href="https://github.com/kuroda-528/fabric-to-zeus">GitHubリポジトリ</a></footer>
+</main>
+<script>
+const input=document.getElementById('fileInput'),drop=document.getElementById('drop'),filesBox=document.getElementById('files'),convertBtn=document.getElementById('convert'),statusEl=document.getElementById('status'),results=document.getElementById('results');
+let selected=[];
+const MAX_JAR=100*1024*1024,MAX_FILES=4096,MAX_TOTAL=64*1024*1024,MAX_SINGLE=16*1024*1024;
+const LICENSES=new Set(['LICENSE','LICENSE.txt','COPYING','NOTICE','NOTICE.txt']);
+function safeId(v){return String(v||'').toLowerCase().replace(/[^a-z0-9_.-]+/g,'-').replace(/^[.-]+|[.-]+$/g,'').slice(0,64).replace(/[._-]+$/,'')||'fabric-mod'}
+function safeMember(n){if(n.includes('\\')||n.startsWith('/'))return false;const p=n.split('/');return !p.some(x=>x===''||x==='.'||x==='..')&&!p[0].includes(':')}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function setFiles(list){selected=Array.from(list).filter(f=>f.name.toLowerCase().endsWith('.jar'));filesBox.innerHTML='';selected.forEach(f=>{const d=document.createElement('div');d.className='file';d.innerHTML='<span>'+esc(f.name)+'</span><small>'+((f.size/1024/1024).toFixed(2))+' MB</small>';filesBox.appendChild(d)});convertBtn.disabled=!selected.length;statusEl.textContent=selected.length?selected.length+'個のJARを選択中':'JARファイルを選択してください'}
+input.addEventListener('change',()=>setFiles(input.files));
+['dragenter','dragover'].forEach(e=>drop.addEventListener(e,x=>{x.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(e=>drop.addEventListener(e,x=>{x.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',e=>setFiles(e.dataTransfer.files));
+async function makePackage(file){
+ if(file.size>MAX_JAR)throw Error('JARが100MBを超えています');
+ const jar=await JSZip.loadAsync(file,{checkCRC32:false});
+ const metaFile=jar.file('fabric.mod.json');if(!metaFile)throw Error('fabric.mod.json がありません');
+ let meta;try{meta=JSON.parse(await metaFile.async('string'))}catch{throw Error('fabric.mod.json を読み取れません')}
+ if(!meta||typeof meta!=='object'||!meta.id)throw Error('fabric.mod.json に mod id がありません');
+ const id=safeId(meta.id),name=String(meta.name||meta.id).slice(0,120),version=String(meta.version||'1.0.0').slice(0,64);
+ let authors=Array.isArray(meta.authors)?meta.authors:(meta.authors?[meta.authors]:[]);
+ authors=authors.map(a=>typeof a==='object'?String(a.name||''):String(a)).filter(Boolean).slice(0,20).map(a=>a.slice(0,100));
+ const names=Object.keys(jar.files),mixins=Array.isArray(meta.mixins)?meta.mixins.map(x=>typeof x==='string'?x:(x&&x.config)||null).filter(Boolean):[];
+ const selectedAssets=[];let total=0;
+ for(const n of names){const entry=jar.files[n];if(entry.dir||!safeMember(n))continue;const base=n.split('/').pop();if(!(n.startsWith('assets/')||LICENSES.has(base)))continue;
+ const size=entry._data&&entry._data.uncompressedSize||0;if(size>MAX_SINGLE)throw Error(n+' が16MBを超えています');total+=size;selectedAssets.push(n);
+ if(selectedAssets.length>MAX_FILES||total>MAX_TOTAL)throw Error('素材が上限を超えています（4096ファイル / 64MB）')}
+ const classCount=names.filter(n=>n.endsWith('.class')).length,nested=names.filter(n=>n.startsWith('META-INF/jars/')&&n.endsWith('.jar')).length;
+ const entrypoints=meta.entrypoints&&typeof meta.entrypoints==='object'?meta.entrypoints:{};
+ const report={source_file:file.name,source_mod_id:String(meta.id),source_name:name,source_version:version,conversion:'metadata-and-assets-export; Java behavior not translated',java_class_files:classCount,nested_jars:nested,fabric_entrypoints:entrypoints,mixin_configs:mixins,access_widener_present:!!(meta.accessWidener&&jar.file(meta.accessWidener)),assets_copied:selectedAssets.filter(n=>n.startsWith('assets/')).length,assets_unpacked_bytes:total,manual_port_required:!!(classCount||Object.keys(entrypoints).length||mixins.length),limitations:['Java bytecode, Fabric entrypoints, mixins, access wideners and Java libraries are not translated.','Client behavior must be reimplemented using the target Zeus Lua API.','Server-side code, native libraries and arbitrary Java dependencies are not included.']};
+ const out=new JSZip();out.file('metadata.json',JSON.stringify({id,name,version,description:'Exported from Fabric. Java behavior requires a Lua port.',authors,main:'main.lua',api:1},null,2)+'\n');
+ const clean=s=>String(s).replace(/[\r\n]/g,' ');
+ out.file('main.lua','-- name: '+clean(name)+'\n-- id: '+id+'\n-- version: '+clean(version)+'\n-- author: '+authors.join(', ')+'\n-- description: Fabric metadata/assets export; Java behavior needs a Lua port.\n\nlog("'+id+': Zeus package loaded.")\nlog("Metadata/assets only: Fabric Java code was not converted.")\nlog("See conversion-report.json for porting notes.")\n');
+ out.file('conversion-report.json',JSON.stringify(report,null,2)+'\n');
+ for(const n of selectedAssets){const data=await jar.file(n).async('uint8array');out.file(n,data)}
+ return {id,report,blob:await out.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}})};
+}
+convertBtn.addEventListener('click',async()=>{
+ if(!selected.length||typeof JSZip==='undefined'){statusEl.textContent='ZIPライブラリを読み込めません。ページを再読み込みしてください。';return}
+ convertBtn.disabled=true;results.innerHTML='';const done=[],errors=[];
+ for(let i=0;i<selected.length;i++){const f=selected[i];statusEl.textContent='変換中 '+(i+1)+' / '+selected.length+'：'+f.name;
+ try{const p=await makePackage(f);done.push(p);const d=document.createElement('div');d.className='result ok';d.innerHTML='<strong>✓ '+esc(f.name)+' → '+esc(p.id)+'.zip</strong><p>素材 '+p.report.assets_copied+' 件 / Javaクラス '+p.report.java_class_files+' 件（Lua動作への変換は未対応）</p>';results.appendChild(d)}
+ catch(e){errors.push({file:f.name,error:String(e.message||e)});const d=document.createElement('div');d.className='result err';d.innerHTML='<strong>✕ '+esc(f.name)+'</strong><p>'+esc(e.message||e)+'</p>';results.appendChild(d)}}
+ if(done.length){const bundle=new JSZip();for(const p of done)bundle.file(p.id+'.zip',p.blob);bundle.file('conversion-summary.json',JSON.stringify({packages_created:done.length,source_jars:selected.length,results:done.map(p=>p.report),errors,notice:'Java bytecode is not converted to Lua.'},null,2)+'\n');const blob=await bundle.generateAsync({type:'blob',compression:'DEFLATE',compressionOptions:{level:6}});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='zeus-lua-packages.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+ statusEl.textContent='完了：成功 '+done.length+' / 失敗 '+errors.length;convertBtn.disabled=false;
+});
+</script></body></html>
